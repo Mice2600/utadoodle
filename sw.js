@@ -1,6 +1,6 @@
 /* Offline support: try the network first (so updates arrive), fall back to the saved copy. */
-const CACHE = 'utadoodle-v1';
-const FILES = ['./', 'index.html', 'css/style.css', 'js/voices.js', 'js/art.js', 'js/engine.js', 'js/app.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
+const CACHE = 'utadoodle-v2';
+const FILES = ['./', 'index.html', 'css/style.css', 'js/voices.js', 'js/art.js', 'js/engine.js', 'js/app.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'fonts/fredoka-latin.woff2'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));

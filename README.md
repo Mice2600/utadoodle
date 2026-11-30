@@ -2,8 +2,11 @@
 
 **Draw a line. They sing it.**
 
-A small singing sketchpad that runs in the browser. You draw lines on a dark stage and cute
+A small singing sketchpad that runs in the browser. You draw lines on a board and cute
 singers sing them: up is a high tone, down is a low tone, left to right is time.
+
+There are **two boards** side by side, each with its own singer. Put one finger on each
+board and the two singers sing together.
 
 **Open it here: https://mice2600.github.io/utadoodle/**
 
@@ -12,15 +15,17 @@ browser menu and it opens like a normal app, also without internet.
 
 ## How to use
 
-1. Draw a line on the stage. The singer sings while you draw.
-2. Press **Play** to hear all lines together.
-3. Pick another singer and draw again to make a choir.
-4. Try the **Demo** button to hear a ready song.
+1. Tap **Tap to start**, then draw a line on a board. The singer sings while you draw.
+2. Tap a face under a board to change the singer of that board.
+3. Use two fingers, one on each board, to make two singers sing at the same time.
+4. Press **Play** to hear all lines together.
+5. Try the **Demo** button to hear a ready song.
 
 ## What is inside
 
 | Part | What you can do |
 | --- | --- |
+| Boards | 1 board (big) or 2 boards (two singers, two fingers). Switch at the top right. |
 | Singers | Miku, Teto, Kitty, Robo, Kuma (deep bear), Air (soft ghost). Each has its own color and voice. |
 | Words | Type what they sing: `la la la`, `mi ku`, `sa ku ra`, `do re mi fa so`... The height of the line picks the word, or every new line takes the next word. |
 | Tone | **Free** slides smoothly. **Easy**, Major, Minor, Japan, Blues keep everything in tune. You can pick the key. |
@@ -29,7 +34,8 @@ browser menu and it opens like a normal app, also without internet.
 | Save | Saves the song as a `.wav` sound file. |
 | Share | Copies a link that has your whole drawing inside. |
 
-Keys: `Space` play / stop, `Ctrl+Z` undo, `Ctrl+Y` redo, `1`-`6` pick a singer.
+Keys: `Space` play / stop, `Ctrl+Z` undo, `Ctrl+Y` redo, `1`-`6` singer of board 1,
+`Shift`+`1`-`6` singer of board 2.
 
 ## How the voices are made
 
@@ -46,8 +52,9 @@ Files:
 - `js/engine.js` - the singing engine (audio thread)
 - `js/voices.js` - the voice recipe of every singer (easy to change or add new ones)
 - `js/art.js` - the singer pictures (SVG)
-- `js/app.js` - drawing, playback, band, save and share
+- `js/app.js` - boards, drawing, playback, band, save and share
 - `css/style.css`, `index.html` - the page
+- `fonts/` - the Fredoka font (SIL Open Font License)
 
 No build step and no libraries. To run it on your computer, open `index.html`, or start any
 small web server in this folder.

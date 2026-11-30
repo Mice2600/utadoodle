@@ -4,126 +4,124 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>UtaDoodle - draw a line, they sing it</title>
-<meta name="description" content="Draw lines and cute singers sing them. Up is a high tone, down is a low tone. Free fan-made singing sketchpad that runs in your browser.">
-<meta name="theme-color" content="#120f26">
+<meta name="description" content="Draw lines and cute singers sing them. Two boards, two singers, two fingers. Free fan-made singing sketchpad that runs in your browser.">
+<meta name="theme-color" content="#0a0c20">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preload" href="fonts/fredoka-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
+<div class="sky" aria-hidden="true"></div>
+
 <div class="app">
 
   <header class="top">
     <div class="brand">
       <svg viewBox="0 0 40 40" class="logo" aria-hidden="true">
-        <rect width="40" height="40" rx="11" fill="var(--accent)"/>
-        <path d="M8 26c4-12 8-12 11-4s6 6 9-6" fill="none" stroke="#120f26" stroke-width="3.6" stroke-linecap="round"/>
-        <circle cx="30" cy="13" r="3.4" fill="#120f26"/>
+        <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#39d5c9"/><stop offset=".55" stop-color="#7c8cff"/><stop offset="1" stop-color="#ff5c9a"/></linearGradient></defs>
+        <rect width="40" height="40" rx="12" fill="url(#lg)"/>
+        <path d="M8 26c4-12 8-12 11-4s6 6 9-6" fill="none" stroke="#0b0a1e" stroke-width="3.6" stroke-linecap="round"/>
+        <circle cx="30" cy="13" r="3.4" fill="#0b0a1e"/>
       </svg>
       <h1>UtaDoodle</h1>
     </div>
-    <div class="top-actions">
-      <button class="icon-btn" id="btnUndo" title="Undo (Ctrl+Z)" aria-label="Undo">
-        <svg viewBox="0 0 24 24"><path d="M9 7 4 12l5 5M4 12h10a6 6 0 0 1 0 12h-2" transform="translate(0 -3)"/></svg>
-      </button>
-      <button class="icon-btn" id="btnRedo" title="Redo (Ctrl+Y)" aria-label="Redo">
-        <svg viewBox="0 0 24 24"><path d="m15 7 5 5-5 5M20 12H10a6 6 0 0 0 0 12h2" transform="translate(0 -3)"/></svg>
-      </button>
-      <button class="icon-btn danger" id="btnClear" title="Clear all" aria-label="Clear all">
-        <svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
-      </button>
-      <button class="icon-btn" id="btnHelp" title="How to use" aria-label="How to use">
-        <svg viewBox="0 0 24 24"><path d="M9.2 9a3 3 0 1 1 4.3 2.7c-.9.5-1.5 1.200-1.500 2.300"/><circle cx="12" cy="17.600" r=".6" fill="currentColor"/><circle cx="12" cy="12" r="9.500"/></svg>
+    <div class="top-right">
+      <div class="seg mode" id="mode" role="group" aria-label="Number of boards">
+        <button data-v="solo" title="One board">
+          <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="3"/></svg><span>1 board</span>
+        </button>
+        <button data-v="duet" title="Two boards, two singers">
+          <svg viewBox="0 0 24 24"><rect x="3" y="5" width="8" height="14" rx="2.500"/><rect x="13" y="5" width="8" height="14" rx="2.500"/></svg><span>2 boards</span>
+        </button>
+      </div>
+      <button class="tool" id="btnHelp" title="How to use" aria-label="How to use">
+        <svg viewBox="0 0 24 24"><path d="M9.2 9a3 3 0 1 1 4.3 2.7c-.9.5-1.5 1.200-1.500 2.300"/><circle cx="12" cy="17.600" r=".7" fill="currentColor" stroke="none"/></svg>
       </button>
     </div>
   </header>
 
   <main class="layout">
     <section class="stage-col">
-      <div class="stage" id="stage">
-        <canvas id="bg"></canvas>
-        <div class="mascot" id="mascot"></div>
-        <canvas id="ink"></canvas>
-        <canvas id="fx"></canvas>
-        <div class="status" id="status"></div>
-        <div class="hint" id="hint">
-          <div class="hint-big">Draw a line here</div>
-          <div class="hint-small">up = high tone &nbsp;·&nbsp; down = low tone</div>
-          <button class="pill" id="btnDemo2">or listen to a demo</button>
-        </div>
-      </div>
+      <div class="boards" id="boards"></div>
 
-      <div class="transport">
+      <div class="dock" role="toolbar" aria-label="Play and edit">
+        <button class="tool" id="btnUndo" title="Undo (Ctrl+Z)" aria-label="Undo">
+          <svg viewBox="0 0 24 24"><path d="M9 6 4 11l5 5M4 11h10a5.500 5.500 0 0 1 0 11h-2" transform="translate(0 -2)"/></svg>
+        </button>
+        <button class="tool" id="btnRedo" title="Redo (Ctrl+Y)" aria-label="Redo">
+          <svg viewBox="0 0 24 24"><path d="m15 6 5 5-5 5M20 11H10a5.500 5.500 0 0 0 0 11h2" transform="translate(0 -2)"/></svg>
+        </button>
+        <button class="tool danger" id="btnClear" title="Clear all" aria-label="Clear all">
+          <svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
+        </button>
         <button class="play" id="btnPlay" aria-label="Play">
-          <svg viewBox="0 0 24 24" class="i-play"><path d="M8 5v14l11-7z"/></svg>
-          <svg viewBox="0 0 24 24" class="i-stop"><rect x="6.500" y="6.500" width="11" height="11" rx="2"/></svg>
+          <svg viewBox="0 0 24 24" class="i-play"><path d="M8 5.200v13.600a1 1 0 0 0 1.500.9l11-6.800a1 1 0 0 0 0-1.700l-11-6.800A1 1 0 0 0 8 5.200z"/></svg>
+          <svg viewBox="0 0 24 24" class="i-stop"><rect x="6" y="6" width="12" height="12" rx="3"/></svg>
           <span id="playLabel">Play</span>
         </button>
-        <button class="pill toggle" id="btnLoop" aria-pressed="true" title="Play again and again">
+        <button class="tool toggle" id="btnLoop" aria-pressed="true" title="Play again and again" aria-label="Loop">
           <svg viewBox="0 0 24 24"><path d="M17 3l3 3-3 3M20 6H8a4 4 0 0 0-4 4v1M7 21l-3-3 3-3M4 18h12a4 4 0 0 0 4-4v-1"/></svg>
-          Loop
-        </button>
-        <label class="speed" title="Speed">
-          <span>Speed</span>
-          <input type="range" id="bpm" min="60" max="180" step="2" value="110">
-          <output id="bpmVal">110</output>
-        </label>
-        <div class="spacer"></div>
-        <button class="pill" id="btnDemo">Demo</button>
-        <button class="pill" id="btnWav" title="Save the song as a sound file">
-          <svg viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>
-          <span class="lbl">Save</span>
-        </button>
-        <button class="pill" id="btnShare" title="Copy a link to this song">
-          <svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3a4 4 0 0 0 5.700 5.700l1-1"/></svg>
-          <span class="lbl">Share</span>
         </button>
       </div>
     </section>
 
     <aside class="side">
       <section class="card">
-        <h2>Singer <span class="sub" id="singerSub"></span></h2>
-        <div class="voices" id="voiceList"></div>
-      </section>
-
-      <section class="card">
-        <h2>Words <span class="sub">what they sing</span></h2>
-        <div class="seg" id="wordMode">
-          <button data-v="rows" class="on" title="The height of your line picks the word">By height</button>
-          <button data-v="order" title="Every new line sings the next word">One per line</button>
+        <h2>Song</h2>
+        <div class="actions">
+          <button class="pill shine" id="btnDemo">
+            <svg viewBox="0 0 24 24"><path d="M12 3l1.800 5.200L19 10l-5.200 1.800L12 17l-1.800-5.200L5 10l5.200-1.800zM19 15l.8 2.200L22 18l-2.200.8L19 21l-.8-2.200L16 18l2.200-.8z"/></svg>
+            Demo
+          </button>
+          <button class="pill" id="btnWav" title="Save the song as a sound file">
+            <svg viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>
+            Save
+          </button>
+          <button class="pill" id="btnShare" title="Copy a link to this song">
+            <svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.700 0l3-3a4 4 0 0 0-5.700-5.700l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3a4 4 0 0 0 5.700 5.700l1-1"/></svg>
+            Share
+          </button>
         </div>
-        <input class="text" id="words" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Words to sing" placeholder="mi ku la ne yo">
-        <div class="next" id="nextWord"></div>
-        <div class="chips" id="wordChips"></div>
-      </section>
-
-      <section class="card">
-        <h2>Tone <span class="sub">which notes are allowed</span></h2>
-        <div class="chips big" id="scaleChips"></div>
-        <label class="row">
-          <span>Key</span>
-          <select id="key"></select>
-        </label>
-      </section>
-
-      <section class="card">
-        <h2>Band <span class="sub">music behind the singers</span></h2>
-        <div class="seg" id="band">
-          <button data-v="off" class="on">Off</button>
-          <button data-v="drums">Drums</button>
-          <button data-v="pop">Pop</button>
-          <button data-v="chill">Chill</button>
+        <label class="slider"><span>Speed</span><input type="range" id="bpm" min="60" max="180" step="2" value="110"><output id="bpmVal">110</output></label>
+        <div class="row">
+          <span>Band</span>
+          <div class="seg" id="band">
+            <button data-v="off">Off</button>
+            <button data-v="drums">Drums</button>
+            <button data-v="pop">Pop</button>
+            <button data-v="chill">Chill</button>
+          </div>
         </div>
-        <label class="row">
+        <div class="row">
           <span>Length</span>
-          <div class="seg small" id="bars">
+          <div class="seg" id="bars">
             <button data-v="2">2 bars</button>
-            <button data-v="4" class="on">4 bars</button>
+            <button data-v="4">4 bars</button>
             <button data-v="8">8 bars</button>
           </div>
-        </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Words <small>what they sing</small></h2>
+        <div id="wordRows"></div>
+        <div class="next" id="nextWord"></div>
+        <div class="chips" id="wordChips"></div>
+        <div class="seg" id="wordMode">
+          <button data-v="rows" title="The height of your line picks the word">By height</button>
+          <button data-v="order" title="Every new line sings the next word">One per line</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Tone <small>which notes are allowed</small></h2>
+        <div class="chips big" id="scaleChips"></div>
+        <div class="row">
+          <span>Key</span>
+          <select id="key" aria-label="Key"></select>
+        </div>
       </section>
 
       <section class="card">
@@ -145,27 +143,39 @@
 <dialog id="help">
   <form method="dialog">
     <h2>How to use</h2>
-    <ol>
-      <li><b>Draw a line</b> on the dark stage. The singer sings while you draw.</li>
+    <ol class="steps">
+      <li><b>Draw a line</b> on a board. The singer sings while you draw.</li>
       <li><b>Up</b> is a high tone, <b>down</b> is a low tone. Left to right is time.</li>
+      <li><b>2 boards</b>: each board has its own singer. Put one finger on each board and they sing together.</li>
+      <li>Tap a face under a board to <b>change its singer</b>.</li>
       <li>Press <b>Play</b> to hear all your lines together.</li>
-      <li>Pick another <b>singer</b> and draw again to make a choir.</li>
       <li><b>Words</b>: type what they sing, like <i>la la la</i> or <i>sa ku ra</i>.</li>
-      <li><b>Tone</b>: "Free" slides like in a siren. Other choices keep the song in tune.</li>
-      <li><b>Band</b> adds drums and chords. <b>Save</b> makes a sound file.</li>
+      <li><b>Tone</b>: "Free" slides like a siren. The other choices keep the song in tune.</li>
     </ol>
-    <p class="keys">Keys: Space = play, Ctrl+Z = undo, 1-6 = singer.</p>
+    <p class="keys">Keys: Space = play, Ctrl+Z = undo, 1-6 = singer of board 1, Shift+1-6 = singer of board 2.</p>
     <h3>About</h3>
     <p class="small">
       UtaDoodle is a free, non-commercial fan project. It is not made by, or connected with,
       Crypton Future Media, TWINDRILL, Yamaha or anyone else. Hatsune Miku is © Crypton Future Media, INC.
       Kasane Teto is © TWINDRILL. The pictures are simple fan drawings made for this app.
       All voices are made by math in your browser (formant synthesis). No official voice library,
-      sample or artwork is used.
+      sample or artwork is used. Font: Fredoka (SIL Open Font License).
     </p>
     <button class="play wide">OK</button>
   </form>
 </dialog>
+
+<div class="splash" id="splash">
+  <div class="splash-in">
+    <div class="splash-faces" id="splashFaces"></div>
+    <div class="splash-title">UtaDoodle</div>
+    <p>Draw a line. They sing it.</p>
+    <button class="play big" id="btnStart">
+      <svg viewBox="0 0 24 24" class="i-play"><path d="M8 5.200v13.600a1 1 0 0 0 1.500.9l11-6.800a1 1 0 0 0 0-1.700l-11-6.800A1 1 0 0 0 8 5.200z"/></svg>
+      <span>Tap to start</span>
+    </button>
+  </div>
+</div>
 
 <div class="toast" id="toast" role="status"></div>
 

@@ -1,4 +1,4 @@
-/* UtaDoodle - page logic: drawing, turning lines into notes, playback, band, save and share. */
+/* UtaDoodle - page logic: boards, drawing, turning lines into notes, playback, band, save and share. */
 (function () {
   'use strict';
 
@@ -8,9 +8,9 @@
 
   var $ = function (s) { return document.querySelector(s); };
   var clamp = function (v, a, b) { return v < a ? a : v > b ? b : v; };
-  var FONT = 'ui-rounded, "Segoe UI", system-ui, sans-serif';
+  var FONT = '"Fredoka", ui-rounded, "Segoe UI", system-ui, sans-serif';
 
-  // The stage covers a bit more than two octaves: G3 at the bottom, A5 at the top.
+  // A board covers a bit more than two octaves: G3 at the bottom, A5 at the top.
   var LO = 54.5, HI = 81.5;
   var NOTE = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   var SCALES = [
@@ -30,11 +30,11 @@
 
   // ------------------------------------------------------------------ state
   var S = {
-    strokes: [],
-    voice: 'miku',
+    strokes: [],                // each: { v: singer, w: [words], p: [[x, y]...], b: board 0 or 1 }
+    duet: true,                 // two boards side by side
+    boards: ['miku', 'teto'],   // the singer of each board
     wordMode: 'rows',
     words: {},
-    orderPos: 0,
     scale: 'penta',
     key: 0,
     band: 'off',
@@ -44,7 +44,10 @@
     fx: { vib: 1, echo: 0.12, hall: 0.3, vol: 0.85 },
   };
   VOICES.forEach(function (v) { S.words[v.id] = v.rows; });
+  var orderPos = {};            // "one per line" mode: which word comes next, per singer
+  var wordTarget = 'miku';      // the singer whose words the quick chips fill in
   var undoStack = [], redoStack = [];
+  var boards = [];
 
   // ------------------------------------------------------------------ small helpers
   function hexA(hex, a) {
@@ -55,6 +58,17 @@
   function midiToY(m) { return (HI - m) / (HI - LO); }
   function noteName(m) { m = Math.round(m); return NOTE[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1); }
   function loopLen() { return S.bars * 4 * 60 / S.bpm; }
+  function visibleBoards() { return S.duet ? boards : boards.slice(0, 1); }
+  // With one board everything is shown on it; with two, each board shows its own lines.
+  function strokesOf(B) {
+    if (!S.duet) return B.i === 0 ? S.strokes : [];
+    return S.strokes.filter(function (st) { return (st.b || 0) === B.i; });
+  }
+  // Two boards sit left and right in the speakers; one board spreads the singers a little.
+  function panFor(vid, b, idx) {
+    var base = S.duet ? (b ? 0.3 : -0.3) : VMAP[vid].pan;
+    return clamp(base + (((idx * 37) % 11) / 10 - 0.5) * 0.3, -1, 1);
+  }
 
   function scaleNotes() {
     var pcs = SMAP[S.scale].pcs, out = [];
@@ -91,8 +105,8 @@
     });
     return out;
   }
-  function currentWords() {
-    var w = syllables(S.words[S.voice]);
+  function wordsOf(vid) {
+    var w = syllables(S.words[vid]);
     return w.length ? w : ['a'];
   }
   function rowIndex(y, n, prev) {
@@ -176,11 +190,7 @@
       }
     }
     if (!multi) syls.push([0, st.w[0]]);
-    var v = VMAP[st.v];
-    return {
-      v: st.v, t0: x0 * len, dur: dur, times: times, midis: midis, syls: syls,
-      gain: 1, pan: clamp(v.pan + (((idx * 37) % 11) / 10 - 0.5) * 0.3, -1, 1),
-    };
+    return { v: st.v, t0: x0 * len, dur: dur, times: times, midis: midis, syls: syls, gain: 1, pan: panFor(st.v, st.b || 0, idx) };
   }
 
   function buildNotes(len) {
@@ -223,7 +233,7 @@
       return buf;
     }
 
-    // voices + band -> chorus / echo / hall -> compressor -> out
+    // voices + band -> chorus / echo / hall -> compressor -> soft ceiling -> out
     function build(c, initMsgs) {
       var node = new AudioWorkletNode(c, 'uta-sing', {
         numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2],
@@ -416,7 +426,7 @@
       }
     }
 
-    function opts() { return { band: S.band, bars: S.bars, key: S.key, scale: SMAP[S.scale].pcs && PROG[S.scale] ? S.scale : (S.scale === 'japan' ? 'japan' : 'major') }; }
+    function opts() { return { band: S.band, bars: S.bars, key: S.key, scale: PROG[S.scale] ? S.scale : 'major' }; }
 
     function floatTo16(buf) {
       var n = buf.length, ch = buf.numberOfChannels, out = new DataView(new ArrayBuffer(44 + n * ch * 2));
@@ -437,7 +447,6 @@
       now: function () { return ctx ? ctx.currentTime : 0; },
       latency: function () { return ctx ? (ctx.outputLatency || ctx.baseLatency || 0) : 0; },
       levels: function () { return levels; },
-      ok: function () { return !!graph; },
       on: function (id, v, syl, midi, pan) {
         liveNotes[id] = { v: v, syl: syl, midi: midi, pan: pan };
         post({ t: 'on', id: id, v: v, syl: syl, midi: midi, pan: pan });
@@ -487,28 +496,66 @@
     };
   })();
 
-  // ------------------------------------------------------------------ stage drawing
-  var stage = $('#stage'), cBg = $('#bg'), cInk = $('#ink'), cFx = $('#fx');
-  var gBg = cBg.getContext('2d'), gInk = cInk.getContext('2d'), gFx = cFx.getContext('2d');
-  var W = 0, H = 0, DPR = 1, TH = 5;
-  var runCache = [];
+  // ------------------------------------------------------------------ boards
+  var live = new Map(), liveSeq = 0;           // fingers that are down right now
+  var stripAva = {}, shown = {};               // mouths in the singer strips, and how open they are
+  VOICES.forEach(function (v) { stripAva[v.id] = []; shown[v.id] = 0; });
 
-  function resize() {
-    var r = stage.getBoundingClientRect();
-    if (r.width < 2 || r.height < 2) return;
-    DPR = Math.min(window.devicePixelRatio || 1, 2.5);
-    W = r.width; H = r.height;
-    TH = clamp(Math.min(W, H) / 95, 3.5, 6.5);
-    [cBg, cInk, cFx].forEach(function (c) { c.width = Math.round(W * DPR); c.height = Math.round(H * DPR); });
-    [gBg, gInk, gFx].forEach(function (g) { g.setTransform(DPR, 0, 0, DPR, 0, 0); });
-    drawBg(); drawInk(); wake();
+  function makeBoard(i) {
+    var el = document.createElement('section');
+    el.className = 'board';
+    el.innerHTML =
+      '<div class="screen">' +
+        '<canvas class="bg"></canvas><div class="mascot"></div><canvas class="ink"></canvas><canvas class="fx"></canvas>' +
+        '<div class="plate"><span class="face"></span><b></b><em></em></div>' +
+        '<div class="hint"><div class="hint-big">Draw here</div><div class="hint-small"><span>up = high tone</span><span>down = low tone</span></div>' +
+        (i === 0 ? '<button class="pill shine" type="button"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.200-.8z"/></svg>Play a demo</button>' : '') + '</div>' +
+      '</div>' +
+      '<div class="strip" role="group" aria-label="Singer of board ' + (i + 1) + '"></div>';
+    $('#boards').appendChild(el);
+    var q = function (s) { return el.querySelector(s); };
+    var B = {
+      i: i, el: el, screen: q('.screen'), cBg: q('.bg'), cInk: q('.ink'), cFx: q('.fx'),
+      mascot: q('.mascot'), face: q('.plate .face'), name: q('.plate b'), say: q('.plate em'), hint: q('.hint'), strip: q('.strip'),
+      btns: {}, W: 0, H: 0, TH: 5, runs: [], sparks: [],
+    };
+    B.gBg = B.cBg.getContext('2d'); B.gInk = B.cInk.getContext('2d'); B.gFx = B.cFx.getContext('2d');
+    VOICES.forEach(function (v) {
+      var b = document.createElement('button');
+      b.className = 'voice'; b.type = 'button'; b.title = v.name;
+      b.style.setProperty('--vc', v.color);
+      b.innerHTML = '<span class="ava-wrap">' + UTA_ART[v.id] + '</span><span class="nm">' + v.name + '</span>';
+      b.addEventListener('click', function () { setBoardVoice(B, v.id); save(); previewVoice(B); });
+      B.strip.appendChild(b);
+      B.btns[v.id] = b;
+      stripAva[v.id].push(b.querySelector('.ava'));
+    });
+    var demo = q('.hint .pill');
+    if (demo) demo.addEventListener('click', loadDemo);
+    attachPointer(B);
+    new ResizeObserver(function () { resizeBoard(B); }).observe(B.screen);
+    return B;
   }
 
-  function drawBg() {
-    var g = gBg, acc = VMAP[S.voice].color, oct = (VMAP[S.voice].p.oct || 0) * 12, i, y0, y1;
+  function resizeBoard(B) {
+    var r = B.screen.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    B.W = r.width; B.H = r.height;
+    B.TH = clamp(Math.min(B.W, B.H) / 90, 3.5, 6.5);
+    [B.cBg, B.cInk, B.cFx].forEach(function (c) { c.width = Math.round(B.W * dpr); c.height = Math.round(B.H * dpr); });
+    [B.gBg, B.gInk, B.gFx].forEach(function (g) { g.setTransform(dpr, 0, 0, dpr, 0, 0); });
+    drawBg(B); drawInk(B); wake();
+  }
+
+  // Note lanes, beat lines and the word rows behind the drawing.
+  function drawBg(B) {
+    var g = B.gBg, W = B.W, H = B.H, v = VMAP[S.boards[B.i]], acc = v.color, oct = (v.p.oct || 0) * 12, i, y0, y1;
+    if (!W) return;
+    var small = W < 280;
     g.clearRect(0, 0, W, H);
     g.textBaseline = 'middle';
-    g.font = '700 10px ' + FONT;
+    g.font = '500 ' + (small ? 9 : 10.5) + 'px ' + FONT;
     var ns = scaleCache;
     if (ns.length) {
       for (i = 0; i < ns.length; i++) {
@@ -518,38 +565,39 @@
         if (root) { g.fillStyle = hexA(acc, 0.1); g.fillRect(0, y0, W, y1 - y0); }
         else if (i % 2 === 0) { g.fillStyle = 'rgba(255,255,255,0.022)'; g.fillRect(0, y0, W, y1 - y0); }
         g.fillStyle = 'rgba(255,255,255,0.06)'; g.fillRect(0, Math.round(y0), W, 1);
-        if (y1 - y0 >= 11) { g.fillStyle = root ? hexA(acc, 0.95) : 'rgba(255,255,255,0.36)'; g.fillText(noteName(ns[i] + oct), 8, (y0 + y1) / 2 + 0.5); }
+        if (y1 - y0 >= 11) { g.fillStyle = root ? hexA(acc, 0.95) : 'rgba(255,255,255,0.4)'; g.fillText(noteName(ns[i] + oct), 7, (y0 + y1) / 2 + 0.5); }
       }
     } else {
       for (var m = Math.ceil(LO); m <= HI; m++) {
         var y = midiToY(m) * H, pc = m % 12, isC = pc === 0, nat = [0, 2, 4, 5, 7, 9, 11].indexOf(pc) >= 0;
         g.fillStyle = isC ? hexA(acc, 0.4) : 'rgba(255,255,255,' + (nat ? 0.07 : 0.028) + ')';
         g.fillRect(0, Math.round(y), W, 1);
-        if (isC || pc === 4 || pc === 7 || pc === 9) { g.fillStyle = isC ? hexA(acc, 0.95) : 'rgba(255,255,255,0.36)'; g.fillText(noteName(m + oct), 8, y + 0.5); }
+        if (isC || pc === 4 || pc === 7 || pc === 9) { g.fillStyle = isC ? hexA(acc, 0.95) : 'rgba(255,255,255,0.4)'; g.fillText(noteName(m + oct), 7, y + 0.5); }
       }
     }
     var beats = S.bars * 4;
     for (i = 1; i < beats; i++) {
+      if (small && i % 4 && beats > 16) continue;
       g.fillStyle = i % 4 === 0 ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.045)';
       g.fillRect(Math.round(i / beats * W), 0, 1, H);
     }
-    var ws = currentWords();
+    var ws = wordsOf(v.id);
     if (S.wordMode === 'rows' && ws.length > 1) {
       ws = ws.slice(0, 8);
       var rh = H / ws.length;
-      g.font = '800 ' + Math.round(clamp(rh * 0.3, 13, 26)) + 'px ' + FONT;
+      g.font = '600 ' + Math.round(clamp(rh * 0.3, 13, small ? 20 : 27)) + 'px ' + FONT;
       for (i = 0; i < ws.length; i++) {
         if (i) {
           g.strokeStyle = hexA(acc, 0.4); g.lineWidth = 1; g.setLineDash([4, 6]);
           g.beginPath(); g.moveTo(0, Math.round(i * rh) + 0.5); g.lineTo(W, Math.round(i * rh) + 0.5); g.stroke(); g.setLineDash([]);
         }
-        g.fillStyle = hexA(acc, 0.6);
-        g.fillText(ws[i], 40, i * rh + rh / 2);
+        g.fillStyle = hexA(acc, 0.62);
+        g.fillText(ws[i], small ? 30 : 40, i * rh + rh / 2);
       }
     }
   }
 
-  function tracePath(g, pts) {
+  function tracePath(g, pts, W, H) {
     var n = pts.length, i;
     g.beginPath();
     g.moveTo(pts[0][0] * W, pts[0][1] * H);
@@ -559,77 +607,169 @@
     }
     g.lineTo(pts[n - 1][0] * W, pts[n - 1][1] * H);
   }
-  function drawStroke(g, st) {
-    var c = VMAP[st.v] ? VMAP[st.v].color : '#ffffff';
+  // A glowing line: wide soft halo, the colour, then a thin white core.
+  function drawStroke(g, st, B) {
+    var c = VMAP[st.v] ? VMAP[st.v].color : '#ffffff', TH = B.TH;
     g.lineCap = 'round'; g.lineJoin = 'round';
-    tracePath(g, st.p);
+    tracePath(g, st.p, B.W, B.H);
     g.strokeStyle = hexA(c, 0.13); g.lineWidth = TH * 3.6; g.stroke();
     g.strokeStyle = hexA(c, 0.3); g.lineWidth = TH * 2; g.stroke();
     g.strokeStyle = c; g.lineWidth = TH; g.stroke();
     g.strokeStyle = 'rgba(255,255,255,0.7)'; g.lineWidth = TH * 0.28; g.stroke();
   }
-  function drawInk() {
-    gInk.clearRect(0, 0, W, H);
-    S.strokes.forEach(function (st) { drawStroke(gInk, st); });
+  function drawInk(B) {
+    if (!B.W) return;
+    B.gInk.clearRect(0, 0, B.W, B.H);
+    strokesOf(B).forEach(function (st) { drawStroke(B.gInk, st, B); });
   }
-  function rebuildRuns() {
-    runCache = [];
-    S.strokes.forEach(function (st) {
-      splitRuns(st.p).forEach(function (r) { runCache.push({ c: VMAP[st.v].color, p: r, x0: r[0][0], x1: r[r.length - 1][0] }); });
+  function rebuildRuns(B) {
+    B.runs = [];
+    strokesOf(B).forEach(function (st) {
+      splitRuns(st.p).forEach(function (r) { B.runs.push({ c: VMAP[st.v].color, p: r, x0: r[0][0], x1: r[r.length - 1][0] }); });
     });
+  }
+  function hasLive(B) {
+    var yes = false;
+    live.forEach(function (L) { if (L.B === B) yes = true; });
+    return yes;
+  }
+  function refreshBoard(B) {
+    rebuildRuns(B); drawInk(B);
+    B.hint.classList.toggle('hide', strokesOf(B).length > 0 || hasLive(B));
+  }
+
+  function visibleVoices() {
+    var out = [];
+    visibleBoards().forEach(function (B) { if (out.indexOf(S.boards[B.i]) < 0) out.push(S.boards[B.i]); });
+    return out;
+  }
+  function setBoardVoice(B, vid) {
+    var v = VMAP[vid];
+    S.boards[B.i] = vid;
+    B.el.style.setProperty('--c', v.color);
+    VOICES.forEach(function (x) { B.btns[x.id].classList.toggle('on', x.id === vid); B.btns[x.id].setAttribute('aria-pressed', x.id === vid); });
+    B.mascot.innerHTML = UTA_ART[vid];
+    B.face.innerHTML = UTA_ART[vid];
+    B.name.textContent = v.name;
+    B.say.textContent = '';
+    B.screen.classList.remove('sing');
+    shown[vid] = -1;                    // forces the new mouth to be set on the next frame
+    drawBg(B); renderWords(); wake();
+  }
+
+  // ---- finger / mouse drawing on one board
+  function attachPointer(B) {
+    var c = B.cFx;
+    function pos(e) {
+      var r = c.getBoundingClientRect();
+      return [clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)];
+    }
+    function wordFor(L, y) {
+      var w = L.st.w;
+      if (w.length === 1) return w[0];
+      L.row = rowIndex(y, w.length, L.row);
+      return w[L.row];
+    }
+    function tell(L) {
+      var v = VMAP[L.st.v];
+      B.say.textContent = '“' + L.syl + '” ' + noteName(L.snap + (v.p.oct || 0) * 12);
+    }
+    c.addEventListener('pointerdown', function (e) {
+      if (e.button) return;
+      e.preventDefault();
+      try { c.setPointerCapture(e.pointerId); } catch (err) { /* older browsers */ }
+      Sound.init();
+      var p = pos(e), vid = S.boards[B.i], ws = wordsOf(vid), w;
+      if (S.wordMode === 'rows') w = ws.slice(0, 8);
+      else { var k = orderPos[vid] || 0; w = [ws[k % ws.length]]; orderPos[vid] = k + 1; renderNext(); }
+      var L = { id: ++liveSeq, B: B, st: { v: vid, w: w, p: [p], b: B.i }, row: -1, snap: null, syl: '' };
+      L.snap = snapMidi(yToMidi(p[1]), null);
+      L.syl = wordFor(L, p[1]);
+      Sound.on(L.id, vid, L.syl, L.snap, panFor(vid, B.i, L.id));
+      live.set(e.pointerId, L);
+      B.hint.classList.add('hide');
+      tell(L); wake();
+    });
+    c.addEventListener('pointermove', function (e) {
+      var L = live.get(e.pointerId);
+      if (!L || L.B !== B) return;
+      var list = e.getCoalescedEvents ? e.getCoalescedEvents() : null;
+      if (!list || !list.length) list = [e];
+      var p = null;
+      for (var i = 0; i < list.length; i++) {
+        p = pos(list[i]);
+        var q = L.st.p[L.st.p.length - 1];
+        if (Math.hypot((p[0] - q[0]) * B.W, (p[1] - q[1]) * B.H) >= 1.5) L.st.p.push(p);
+      }
+      var m = snapMidi(yToMidi(p[1]), L.snap);
+      if (m !== L.snap) { L.snap = m; Sound.pitch(L.id, m); }
+      var prevRow = L.row, syl = wordFor(L, p[1]);
+      if (L.row !== prevRow && syl !== undefined) { L.syl = syl; Sound.syl(L.id, syl); }
+      tell(L); wake();
+    });
+    function end(e) {
+      var L = live.get(e.pointerId);
+      if (!L || L.B !== B) return;
+      live.delete(e.pointerId);
+      Sound.off(L.id);
+      L.st.p = simplify(L.st.p, 0.0016).map(function (p) { return [Math.round(p[0] * 1e4) / 1e4, Math.round(p[1] * 1e4) / 1e4]; });
+      if (!hasLive(B)) B.say.textContent = '';
+      commit(S.strokes.concat([L.st]));
+    }
+    c.addEventListener('pointerup', end);
+    c.addEventListener('pointercancel', end);
+    c.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   }
 
   // ------------------------------------------------------------------ animation
-  var raf = 0, lastBusy = 0, live = new Map(), liveSeq = 0, sparks = [], shown = {};
-  var mouthEls = {}, voiceBtns = {}, mascot = $('#mascot');
-  VOICES.forEach(function (v) { shown[v.id] = 0; });
-
+  var raf = 0, lastBusy = 0;
   function wake() { if (!raf) raf = requestAnimationFrame(frame); }
+
+  function drawFx(B, ts, pos) {
+    var g = B.gFx, W = B.W, H = B.H, TH = B.TH, busy = false;
+    g.clearRect(0, 0, W, H);
+    live.forEach(function (L) {
+      if (L.B !== B) return;
+      busy = true;
+      drawStroke(g, L.st, B);
+      var p = L.st.p[L.st.p.length - 1], c = VMAP[L.st.v].color;
+      g.beginPath(); g.arc(p[0] * W, p[1] * H, TH * 2.8 + Math.sin(ts * 0.012) * 2, 0, 6.3);
+      g.strokeStyle = hexA(c, 0.85); g.lineWidth = 2; g.stroke();
+      if (B.sparks.length < 90 && Math.random() < 0.35) B.sparks.push({ x: p[0] * W, y: p[1] * H, vx: (Math.random() - 0.5) * 2, vy: -0.4 - Math.random() * 1.4, life: 1, c: c });
+    });
+    if (pos != null) {
+      var x = pos * W, grad = g.createLinearGradient(x - 28, 0, x, 0);
+      grad.addColorStop(0, 'rgba(255,255,255,0)'); grad.addColorStop(1, 'rgba(255,255,255,0.14)');
+      g.fillStyle = grad; g.fillRect(x - 28, 0, 28, H);
+      g.fillStyle = 'rgba(255,255,255,0.92)'; g.fillRect(x - 1, 0, 2, H);
+      var minW = MIN_NOTE / Player.len;
+      for (var i = 0; i < B.runs.length; i++) {
+        var r = B.runs[i];
+        if (pos < r.x0 || pos > Math.max(r.x1, r.x0 + minW)) continue;
+        var y = r.p[r.p.length - 1][1];
+        if (r.x1 - r.x0 < minW) { var u = (pos - r.x0) / minW; y = r.p[Math.min(r.p.length - 1, Math.floor(u * r.p.length))][1]; }
+        else for (var j = 0; j < r.p.length - 1; j++) {
+          if (pos <= r.p[j + 1][0]) { var sp = r.p[j + 1][0] - r.p[j][0]; y = r.p[j][1] + (r.p[j + 1][1] - r.p[j][1]) * (sp > 1e-9 ? (pos - r.p[j][0]) / sp : 1); break; }
+        }
+        g.beginPath(); g.arc(x, y * H, TH * 2.5, 0, 6.3); g.fillStyle = hexA(r.c, 0.36); g.fill();
+        g.beginPath(); g.arc(x, y * H, TH * 1.1, 0, 6.3); g.fillStyle = '#fff'; g.fill();
+        if (B.sparks.length < 120 && Math.random() < 0.5) B.sparks.push({ x: x, y: y * H, vx: -0.3 - Math.random() * 1.6, vy: (Math.random() - 0.5) * 2.2, life: 1, c: r.c });
+      }
+    }
+    for (var k = B.sparks.length - 1; k >= 0; k--) {
+      var s = B.sparks[k];
+      s.x += s.vx; s.y += s.vy; s.life -= 0.035;
+      if (s.life <= 0) { B.sparks.splice(k, 1); continue; }
+      g.beginPath(); g.arc(s.x, s.y, TH * 0.55 * s.life, 0, 6.3); g.fillStyle = hexA(s.c, s.life * 0.9); g.fill();
+    }
+    return busy || B.sparks.length > 0;
+  }
 
   function frame(ts) {
     raf = 0;
-    var g = gFx, busy = false;
-    g.clearRect(0, 0, W, H);
-
-    live.forEach(function (L) {
-      busy = true;
-      drawStroke(g, L.st);
-      var p = L.st.p[L.st.p.length - 1], c = VMAP[L.st.v].color;
-      g.beginPath(); g.arc(p[0] * W, p[1] * H, TH * 2.6 + Math.sin(ts * 0.012) * 2, 0, 6.3);
-      g.strokeStyle = hexA(c, 0.8); g.lineWidth = 2; g.stroke();
-    });
-
-    if (Player.playing) {
-      busy = true;
-      var pos = Player.pos();
-      if (pos != null) {
-        var x = pos * W, grad = g.createLinearGradient(x - 26, 0, x, 0);
-        grad.addColorStop(0, 'rgba(255,255,255,0)'); grad.addColorStop(1, 'rgba(255,255,255,0.13)');
-        g.fillStyle = grad; g.fillRect(x - 26, 0, 26, H);
-        g.fillStyle = 'rgba(255,255,255,0.9)'; g.fillRect(x - 1, 0, 2, H);
-        var minW = MIN_NOTE / Player.len;
-        for (var i = 0; i < runCache.length; i++) {
-          var r = runCache[i];
-          if (pos < r.x0 || pos > Math.max(r.x1, r.x0 + minW)) continue;
-          var y = r.p[r.p.length - 1][1];
-          if (r.x1 - r.x0 < minW) { var u = (pos - r.x0) / minW; y = r.p[Math.min(r.p.length - 1, Math.floor(u * r.p.length))][1]; }
-          else for (var j = 0; j < r.p.length - 1; j++) {
-            if (pos <= r.p[j + 1][0]) { var sp = r.p[j + 1][0] - r.p[j][0]; y = r.p[j][1] + (r.p[j + 1][1] - r.p[j][1]) * (sp > 1e-9 ? (pos - r.p[j][0]) / sp : 1); break; }
-          }
-          g.beginPath(); g.arc(x, y * H, TH * 2.4, 0, 6.3); g.fillStyle = hexA(r.c, 0.35); g.fill();
-          g.beginPath(); g.arc(x, y * H, TH * 1.1, 0, 6.3); g.fillStyle = '#fff'; g.fill();
-          if (sparks.length < 140 && Math.random() < 0.5) sparks.push({ x: x, y: y * H, vx: -0.3 - Math.random() * 1.6, vy: (Math.random() - 0.5) * 2.2, life: 1, c: r.c });
-        }
-      }
-    }
-
-    for (var k = sparks.length - 1; k >= 0; k--) {
-      var s = sparks[k];
-      s.x += s.vx; s.y += s.vy; s.life -= 0.035;
-      if (s.life <= 0) { sparks.splice(k, 1); continue; }
-      g.beginPath(); g.arc(s.x, s.y, TH * 0.55 * s.life, 0, 6.3); g.fillStyle = hexA(s.c, s.life * 0.9); g.fill();
-    }
-    if (sparks.length) busy = true;
+    var busy = false, pos = Player.playing ? Player.pos() : null;
+    if (Player.playing) busy = true;
+    visibleBoards().forEach(function (B) { if (B.W && drawFx(B, ts, pos)) busy = true; });
 
     // mouths follow the loudness of each voice
     var lv = Sound.levels();
@@ -639,11 +779,13 @@
       if (cur < 0.012) cur = 0;
       if (cur !== shown[v.id]) {
         shown[v.id] = cur;
-        var val = cur.toFixed(2);
-        mouthEls[v.id].style.setProperty('--m', val);
-        if (v.id === S.voice && mascot.firstChild) mascot.firstChild.style.setProperty('--m', val);
-        voiceBtns[v.id].classList.toggle('sing', cur > 0.06);
-        if (v.id === S.voice) mascot.classList.toggle('sing', cur > 0.06);
+        var val = cur.toFixed(2), on = cur > 0.06;
+        stripAva[v.id].forEach(function (a) { a.style.setProperty('--m', val); a.closest('.voice').classList.toggle('sing', on); });
+        boards.forEach(function (B) {
+          if (S.boards[B.i] !== v.id) return;
+          if (B.mascot.firstChild) B.mascot.firstChild.style.setProperty('--m', val);
+          B.screen.classList.toggle('sing', on);
+        });
       }
       if (cur > 0) busy = true;
     });
@@ -697,181 +839,138 @@
   };
 
   // ------------------------------------------------------------------ UI
-  var statusEl = $('#status'), hintEl = $('#hint'), toastEl = $('#toast'), toastTimer = 0;
+  var toastEl = $('#toast'), toastTimer = 0;
   function toast(msg) {
     toastEl.textContent = msg; toastEl.classList.add('show');
     clearTimeout(toastTimer); toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 2600);
   }
-  function setStatus(html) { statusEl.innerHTML = html; }
-  function idleStatus() {
-    setStatus(S.strokes.length ? '<b>' + VMAP[S.voice].name + '</b> is ready · draw more or press Play' : '<b>' + VMAP[S.voice].name + '</b> is ready');
+  function fill(el) { el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min) * 100) + '%'); }
+
+  // One text box per singer that is on a board right now.
+  function renderWords() {
+    var box = $('#wordRows'), vids = visibleVoices();
+    if (vids.indexOf(wordTarget) < 0) wordTarget = vids[0];
+    box.innerHTML = '';
+    vids.forEach(function (vid) {
+      var v = VMAP[vid], row = document.createElement('label');
+      row.className = 'wrow' + (vid === wordTarget ? ' target' : '');
+      row.style.setProperty('--vc', v.color);
+      row.innerHTML = '<span class="face" title="' + v.name + '">' + UTA_ART[vid] + '</span>';
+      var input = document.createElement('input');
+      input.className = 'text'; input.type = 'text'; input.value = S.words[vid];
+      input.spellcheck = false; input.autocomplete = 'off'; input.setAttribute('autocapitalize', 'off');
+      input.setAttribute('aria-label', 'Words for ' + v.name); input.placeholder = v.rows;
+      input.addEventListener('focus', function () {
+        wordTarget = vid;
+        Array.prototype.forEach.call(box.children, function (r) { r.classList.toggle('target', r === row); });
+        renderNext();
+      });
+      input.addEventListener('input', function () { S.words[vid] = input.value; orderPos[vid] = 0; wordsChanged(vid); });
+      row.appendChild(input);
+      box.appendChild(row);
+    });
+    renderNext();
   }
-  function singStatus(L, syl) {
-    var v = VMAP[L.st.v];
-    setStatus('<b>' + v.name + '</b> sings “' + syl + '” · ' + noteName(L.snap + (v.p.oct || 0) * 12));
+  function renderNext() {
+    var v = VMAP[wordTarget], ws = wordsOf(wordTarget), html;
+    if (S.wordMode === 'rows') {
+      html = ws.length > 1 ? v.name + ': top <i>' + ws.slice(0, 8).join('</i><i>') + '</i> bottom' : v.name + ' sings <i class="cur">' + ws[0] + '</i> on every line';
+    } else {
+      var cur = (orderPos[wordTarget] || 0) % ws.length;
+      html = v.name + ', next line: ' + ws.slice(0, 24).map(function (w, i) { return '<i' + (i === cur ? ' class="cur"' : '') + '>' + w + '</i>'; }).join('');
+    }
+    $('#nextWord').innerHTML = html;
+    Array.prototype.forEach.call($('#wordChips').children, function (b) { b.classList.toggle('on', b.dataset.v === S.words[wordTarget].trim()); });
+  }
+  function wordsChanged(vid) {
+    renderNext();
+    boards.forEach(function (B) { if (S.boards[B.i] === vid) drawBg(B); });
+    save();
   }
 
   var ui = {
     play: function (on) {
       $('#btnPlay').classList.toggle('on', on);
       $('#playLabel').textContent = on ? 'Stop' : 'Play';
-      if (on) setStatus('Playing…'); else idleStatus();
     },
     history: function () { $('#btnUndo').disabled = !undoStack.length; $('#btnRedo').disabled = !redoStack.length; },
     seg: function (id, val) {
       Array.prototype.forEach.call($(id).children, function (b) { b.classList.toggle('on', b.dataset.v === String(val)); });
     },
-    words: function () {
-      var input = $('#words');
-      if (document.activeElement !== input) input.value = S.words[S.voice];
-      var ws = currentWords(), box = $('#nextWord'), html = '';
-      if (S.wordMode === 'rows') {
-        html = ws.length > 1 ? 'top <i>' + ws.slice(0, 8).join('</i><i>') + '</i> bottom' : 'every line sings <i class="cur">' + ws[0] + '</i>';
-      } else {
-        var cur = S.orderPos % ws.length;
-        html = 'next line sings ' + ws.slice(0, 24).map(function (w, i) { return '<i' + (i === cur ? ' class="cur"' : '') + '>' + w + '</i>'; }).join('');
-      }
-      box.innerHTML = html;
-      Array.prototype.forEach.call($('#wordChips').children, function (b) { b.classList.toggle('on', b.dataset.v === S.words[S.voice].trim()); });
-    },
-    voice: function () {
-      var v = VMAP[S.voice];
-      document.documentElement.style.setProperty('--accent', v.color);
-      VOICES.forEach(function (x) { voiceBtns[x.id].classList.toggle('on', x.id === S.voice); voiceBtns[x.id].setAttribute('aria-pressed', x.id === S.voice); });
-      mascot.innerHTML = UTA_ART[v.id];
-      mascot.classList.remove('sing');
-      shown[v.id] = -1;                 // force the mouth to be set again
-      $('#singerSub').textContent = v.name;
-      ui.words(); drawBg(); idleStatus(); wake();
-    },
     all: function () {
       scaleCache = scaleNotes();
+      document.body.classList.toggle('duet', S.duet);
+      boards[1].el.hidden = !S.duet;
+      ui.seg('#mode', S.duet ? 'duet' : 'solo');
       ui.seg('#wordMode', S.wordMode); ui.seg('#band', S.band); ui.seg('#bars', S.bars);
       Array.prototype.forEach.call($('#scaleChips').children, function (b) { b.classList.toggle('on', b.dataset.v === S.scale); });
       $('#key').value = S.key;
       $('#bpm').value = S.bpm; $('#bpmVal').textContent = S.bpm;
       $('#btnLoop').setAttribute('aria-pressed', S.loop);
       $('#fxVib').value = S.fx.vib; $('#fxEcho').value = S.fx.echo; $('#fxHall').value = S.fx.hall; $('#fxVol').value = S.fx.vol;
-      hintEl.classList.toggle('hide', S.strokes.length > 0);
-      ui.history(); ui.voice(); rebuildRuns(); drawInk();
+      Array.prototype.forEach.call(document.querySelectorAll('input[type="range"]'), fill);
+      boards.forEach(function (B) { setBoardVoice(B, S.boards[B.i]); refreshBoard(B); });
+      ui.history(); wake();
     },
   };
 
   function changed() {
-    rebuildRuns(); drawInk(); ui.history();
-    hintEl.classList.toggle('hide', S.strokes.length > 0 || live.size > 0);
-    save(); wake();
+    boards.forEach(refreshBoard);
+    ui.history(); save(); wake();
   }
   function commit(next) {
     undoStack.push(S.strokes); if (undoStack.length > 200) undoStack.shift();
     redoStack.length = 0; S.strokes = next; changed();
   }
-  function undo() { if (!undoStack.length) return; redoStack.push(S.strokes); S.strokes = undoStack.pop(); changed(); idleStatus(); }
-  function redo() { if (!redoStack.length) return; undoStack.push(S.strokes); S.strokes = redoStack.pop(); changed(); idleStatus(); }
-
-  // ---- pointer drawing
-  function pointerPos(e) {
-    var r = cFx.getBoundingClientRect();
-    return [clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)];
-  }
-  function wordFor(L, y) {
-    var w = L.st.w;
-    if (w.length === 1) return w[0];
-    L.row = rowIndex(y, w.length, L.row);
-    return w[L.row];
-  }
-  cFx.addEventListener('pointerdown', function (e) {
-    if (e.button) return;
-    e.preventDefault();
-    try { cFx.setPointerCapture(e.pointerId); } catch (err) { /* older browsers */ }
-    Sound.init();
-    var p = pointerPos(e), ws = currentWords(), w;
-    if (S.wordMode === 'rows') w = ws.slice(0, 8);
-    else { w = [ws[S.orderPos % ws.length]]; S.orderPos++; ui.words(); }
-    var L = { id: ++liveSeq, st: { v: S.voice, w: w, p: [p] }, row: -1, snap: null, syl: '' };
-    L.snap = snapMidi(yToMidi(p[1]), null);
-    L.syl = wordFor(L, p[1]);
-    Sound.on(L.id, S.voice, L.syl, L.snap, VMAP[S.voice].pan);
-    live.set(e.pointerId, L);
-    hintEl.classList.add('hide');
-    singStatus(L, L.syl); wake();
-  });
-  cFx.addEventListener('pointermove', function (e) {
-    var L = live.get(e.pointerId);
-    if (!L) return;
-    var list = e.getCoalescedEvents ? e.getCoalescedEvents() : null;
-    if (!list || !list.length) list = [e];
-    var p = null;
-    for (var i = 0; i < list.length; i++) {
-      p = pointerPos(list[i]);
-      var q = L.st.p[L.st.p.length - 1];
-      if (Math.hypot((p[0] - q[0]) * W, (p[1] - q[1]) * H) >= 1.5) L.st.p.push(p);
-    }
-    var m = snapMidi(yToMidi(p[1]), L.snap);
-    if (m !== L.snap) { L.snap = m; Sound.pitch(L.id, m); }
-    var prevRow = L.row, syl = wordFor(L, p[1]);
-    if (L.row !== prevRow && syl !== undefined) { L.syl = syl; Sound.syl(L.id, syl); }
-    singStatus(L, L.syl); wake();
-  });
-  function endStroke(e) {
-    var L = live.get(e.pointerId);
-    if (!L) return;
-    live.delete(e.pointerId);
-    Sound.off(L.id);
-    L.st.p = simplify(L.st.p, 0.0016).map(function (p) { return [Math.round(p[0] * 1e4) / 1e4, Math.round(p[1] * 1e4) / 1e4]; });
-    commit(S.strokes.concat([L.st]));
-    if (!Player.playing) idleStatus();
-  }
-  cFx.addEventListener('pointerup', endStroke);
-  cFx.addEventListener('pointercancel', endStroke);
-  // Phones only allow sound after a finished tap, so wake the sound on the first one anywhere.
-  ['pointerup', 'touchend', 'click', 'keydown'].forEach(function (ev) {
-    document.addEventListener(ev, function () { Sound.init(); }, { passive: true });
-  });
-  cFx.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  function undo() { if (!undoStack.length) return; redoStack.push(S.strokes); S.strokes = undoStack.pop(); changed(); }
+  function redo() { if (!redoStack.length) return; undoStack.push(S.strokes); S.strokes = redoStack.pop(); changed(); }
 
   // ---- build the controls
   (function buildControls() {
-    var list = $('#voiceList');
-    VOICES.forEach(function (v, i) {
-      var b = document.createElement('button');
-      b.className = 'voice'; b.style.setProperty('--c', v.color); b.title = v.name;
-      b.innerHTML = '<kbd>' + (i + 1) + '</kbd>' + UTA_ART[v.id] + '<span>' + v.name + '</span>';
-      b.addEventListener('click', function () { S.voice = v.id; ui.voice(); save(); previewVoice(); });
-      list.appendChild(b);
-      voiceBtns[v.id] = b; mouthEls[v.id] = b.querySelector('.ava');
-    });
+    boards.push(makeBoard(0), makeBoard(1));
     var chips = $('#wordChips');
     WORD_CHIPS.forEach(function (w) {
       var b = document.createElement('button');
-      b.dataset.v = w; b.textContent = w === 'n' ? 'mm (hum)' : w;
-      b.addEventListener('click', function () { S.words[S.voice] = w; S.orderPos = 0; $('#words').value = w; ui.words(); drawBg(); save(); });
+      b.type = 'button'; b.dataset.v = w; b.textContent = w === 'n' ? 'mm (hum)' : w;
+      b.addEventListener('click', function () {
+        S.words[wordTarget] = w; orderPos[wordTarget] = 0;
+        var input = document.querySelector('#wordRows .wrow.target input');
+        if (input) input.value = w;
+        wordsChanged(wordTarget);
+      });
       chips.appendChild(b);
     });
     var sc = $('#scaleChips');
     SCALES.forEach(function (s) {
       var b = document.createElement('button');
-      b.dataset.v = s.id; b.textContent = s.name;
+      b.type = 'button'; b.dataset.v = s.id; b.textContent = s.name;
       b.addEventListener('click', function () { S.scale = s.id; ui.all(); Sound.config(); save(); });
       sc.appendChild(b);
     });
     var key = $('#key');
     NOTE.forEach(function (n, i) { var o = document.createElement('option'); o.value = i; o.textContent = n; key.appendChild(o); });
     key.addEventListener('change', function () { S.key = +key.value; ui.all(); save(); });
+    $('#splashFaces').innerHTML = UTA_ART.miku + UTA_ART.teto;
   })();
 
   function segClick(id, fn) {
     $(id).addEventListener('click', function (e) { var b = e.target.closest('button'); if (b) fn(b.dataset.v); });
   }
-  segClick('#wordMode', function (v) { S.wordMode = v; S.orderPos = 0; ui.seg('#wordMode', v); ui.words(); drawBg(); save(); });
+  segClick('#mode', function (v) {
+    if ((v === 'duet') === S.duet) return;
+    S.duet = v === 'duet';
+    live.forEach(function (L) { Sound.off(L.id); }); live.clear();
+    ui.all(); save();
+    toast(S.duet ? 'Two boards: put one finger on each!' : 'One big board');
+  });
+  segClick('#wordMode', function (v) { S.wordMode = v; orderPos = {}; ui.seg('#wordMode', v); renderNext(); boards.forEach(drawBg); save(); });
   segClick('#band', function (v) { S.band = v; ui.seg('#band', v); save(); if (!Player.playing && v !== 'off') Player.start(); });
-  segClick('#bars', function (v) { S.bars = +v; ui.seg('#bars', v); drawBg(); save(); Player.restart(); });
+  segClick('#bars', function (v) { S.bars = +v; ui.seg('#bars', v); boards.forEach(drawBg); save(); Player.restart(); });
 
-  $('#words').addEventListener('input', function (e) { S.words[S.voice] = e.target.value; S.orderPos = 0; ui.words(); drawBg(); save(); });
-  $('#bpm').addEventListener('input', function (e) { S.bpm = +e.target.value; $('#bpmVal').textContent = S.bpm; });
+  $('#bpm').addEventListener('input', function (e) { S.bpm = +e.target.value; $('#bpmVal').textContent = S.bpm; fill(e.target); });
   $('#bpm').addEventListener('change', function () { save(); Sound.config(); Player.restart(); });
   [['#fxVib', 'vib'], ['#fxEcho', 'echo'], ['#fxHall', 'hall'], ['#fxVol', 'vol']].forEach(function (a) {
-    $(a[0]).addEventListener('input', function (e) { S.fx[a[1]] = +e.target.value; Sound.config(); save(); });
+    $(a[0]).addEventListener('input', function (e) { S.fx[a[1]] = +e.target.value; fill(e.target); Sound.config(); save(); });
   });
 
   $('#btnPlay').addEventListener('click', function () {
@@ -879,17 +978,16 @@
     if (!S.strokes.length && S.band === 'off') { toast('Draw a line first'); return; }
     Player.start();
   });
-  $('#btnLoop').addEventListener('click', function () { S.loop = !S.loop; $('#btnLoop').setAttribute('aria-pressed', S.loop); save(); });
+  $('#btnLoop').addEventListener('click', function () { S.loop = !S.loop; $('#btnLoop').setAttribute('aria-pressed', S.loop); save(); toast(S.loop ? 'Loop is on' : 'Loop is off'); });
   $('#btnUndo').addEventListener('click', undo);
   $('#btnRedo').addEventListener('click', redo);
   $('#btnClear').addEventListener('click', function () {
     if (!S.strokes.length) return;
-    Player.stop(); S.orderPos = 0; commit([]); ui.words(); idleStatus(); toast('Cleared. Undo brings it back.');
+    Player.stop(); orderPos = {}; commit([]); renderNext(); toast('Cleared. Undo brings it back.');
   });
   $('#btnHelp').addEventListener('click', function () { $('#help').showModal(); });
   $('#btnAbout').addEventListener('click', function () { $('#help').showModal(); });
   $('#btnDemo').addEventListener('click', loadDemo);
-  $('#btnDemo2').addEventListener('click', loadDemo);
 
   $('#btnWav').addEventListener('click', function () {
     if (!S.strokes.length && S.band === 'off') { toast('Draw a line first'); return; }
@@ -915,24 +1013,40 @@
     }).catch(function () { toast('The link is in the address bar'); });
   });
 
+  // Start screen: one tap lets the browser make sound, so the very first line already sings.
+  var splash = $('#splash');
+  function closeSplash() {
+    if (splash.classList.contains('hide')) return;
+    Sound.init();
+    splash.classList.add('hide');
+  }
+  splash.addEventListener('click', closeSplash);
+
   document.addEventListener('keydown', function (e) {
+    if (!splash.classList.contains('hide')) { if (e.key === 'Enter' || e.code === 'Space') { e.preventDefault(); closeSplash(); } return; }
     var tag = (e.target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'select' || tag === 'textarea' || $('#help').open) return;
     if (e.code === 'Space') { e.preventDefault(); $('#btnPlay').click(); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
-    else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key >= '1' && e.key <= String(VOICES.length)) voiceBtns[VOICES[+e.key - 1].id].click();
+    else if (!e.ctrlKey && !e.metaKey && !e.altKey && /^Digit[1-9]$/.test(e.code)) {
+      var n = +e.code.slice(5) - 1, B = boards[e.shiftKey && S.duet ? 1 : 0];
+      if (n < VOICES.length) B.btns[VOICES[n].id].click();
+    }
   });
   document.addEventListener('visibilitychange', function () { Player.tick(); });
+  // Phones only allow sound after a finished tap, so wake the sound on any of them.
+  ['pointerup', 'touchend', 'click'].forEach(function (ev) {
+    document.addEventListener(ev, function () { if (splash.classList.contains('hide')) Sound.init(); }, { passive: true });
+  });
 
   // A short "hello" in the new voice when a singer is picked.
   var previewId = 0;
-  function previewVoice() {
+  function previewVoice(B) {
     Sound.init().then(function (ok) {
       if (!ok || live.size) return;
-      var id = ++liveSeq, mine = ++previewId, ws = currentWords(), v = VMAP[S.voice];
-      var m = snapMidi(69, null);
-      Sound.on(id, v.id, ws[0], m, v.pan);
+      var id = ++liveSeq, mine = ++previewId, vid = S.boards[B.i], ws = wordsOf(vid);
+      Sound.on(id, vid, ws[0], snapMidi(69, null), panFor(vid, B.i, 5));
       setTimeout(function () { if (mine === previewId && ws.length > 1) { Sound.pitch(id, snapMidi(72, null)); Sound.syl(id, ws[1]); } }, 230);
       setTimeout(function () { Sound.off(id); }, 520);
     });
@@ -942,25 +1056,28 @@
   function loadDemo() {
     Player.stop();
     S.scale = 'penta'; S.key = 0; S.bars = 4; S.bpm = 104; S.band = 'pop'; S.loop = true;
+    S.duet = true; S.boards[0] = 'miku'; S.boards[1] = 'teto';
     scaleCache = scaleNotes();
     var out = [], beats = 16;
-    function line(v, w, b0, b1, m0, m1, wob) {
+    function line(b, v, w, b0, b1, m0, m1, wob) {
       var p = [], x0 = (b0 + 0.05) / beats, x1 = (b1 - 0.07) / beats, n = Math.max(6, Math.round((x1 - x0) * 110));
       for (var i = 0; i <= n; i++) {
         var u = i / n, e = u * u * (3 - 2 * u);
         var m = m0 + (m1 - m0) * e - 0.7 * Math.exp(-i / 2.2) + (wob || 0) * Math.sin(u * 6.283 * (b1 - b0) * 1.3) * Math.min(1, u * 3);
         p.push([Math.round((x0 + (x1 - x0) * u) * 1e4) / 1e4, Math.round(midiToY(m) * 1e4) / 1e4]);
       }
-      out.push({ v: v, w: [w], p: p });
+      out.push({ v: v, w: [w], p: p, b: b });
     }
+    // board 1: Miku sings the tune, Kitty adds little calls
     [[0, 1, 67, 'mi'], [1, 2, 69, 'ku'], [2, 3, 72, 'mi'], [3, 4, 69, 'ku'], [4, 5, 67, 'la'], [5, 6, 64, 'la'], [6, 8, 67, 'la', 0.35],
       [8, 9, 69, 'ne'], [9, 10, 72, 'ne'], [10, 11, 74, 'ne'], [11, 12, 76, 'yo'], [12, 13, 74, 'la'], [13, 14, 72, 'la'], [14, 16, 72, 'la', 0.35],
-    ].forEach(function (n) { line('miku', n[3], n[0], n[1], n[2], n[2], n[4]); });
-    line('teto', 'to', 0, 4, 64, 64, 0.25); line('teto', 'ra', 4, 8, 62, 62, 0.25);
-    line('teto', 'to', 8, 12, 64, 67, 0.2); line('teto', 'da', 12, 14, 69, 69); line('teto', 'da', 14, 16, 67, 67, 0.3);
+    ].forEach(function (n) { line(0, 'miku', n[3], n[0], n[1], n[2], n[2], n[4]); });
+    [[7, 76], [7.5, 79], [15, 79], [15.5, 76]].forEach(function (n) { line(0, 'neko', 'nya', n[0], n[0] + 0.45, n[1], n[1]); });
+    // board 2: Teto sings the long notes under it, Kuma is the bass
+    line(1, 'teto', 'to', 0, 4, 64, 64, 0.25); line(1, 'teto', 'ra', 4, 8, 62, 62, 0.25);
+    line(1, 'teto', 'to', 8, 12, 64, 67, 0.2); line(1, 'teto', 'da', 12, 14, 69, 69); line(1, 'teto', 'da', 14, 16, 67, 67, 0.3);
     [[0, 60], [1.5, 60], [2.5, 60], [4, 67], [5.5, 67], [6.5, 67], [8, 57], [9.5, 57], [10.5, 57], [12, 60], [13.5, 60], [14.5, 60]]
-      .forEach(function (n, i) { line('kuma', i % 3 ? 'bo' : 'do', n[0], n[0] + 0.8, n[1], n[1]); });
-    [[7, 76], [7.5, 79], [15, 79], [15.500, 76]].forEach(function (n) { line('neko', 'nya', n[0], n[0] + 0.45, n[1], n[1]); });
+      .forEach(function (n, i) { line(1, 'kuma', i % 3 ? 'bo' : 'do', n[0], n[0] + 0.8, n[1], n[1]); });
     commit(out);
     ui.all(); save();
     Player.start();
@@ -969,18 +1086,20 @@
   // ------------------------------------------------------------------ save / share
   function packState() {
     return {
-      v: 1, voice: S.voice, mode: S.wordMode, words: S.words, scale: S.scale, key: S.key, band: S.band, bars: S.bars,
+      v: 1, duet: S.duet, boards: S.boards, mode: S.wordMode, words: S.words, scale: S.scale, key: S.key, band: S.band, bars: S.bars,
       bpm: S.bpm, loop: S.loop, fx: S.fx,
       strokes: S.strokes.map(function (st) {
         var flat = [];
         st.p.forEach(function (p) { flat.push(Math.round(p[0] * 1000), Math.round(p[1] * 1000)); });
-        return { v: st.v, w: st.w.join(' '), p: flat };
+        return { v: st.v, w: st.w.join(' '), p: flat, b: st.b ? 1 : 0 };
       }),
     };
   }
   function unpackState(d) {
     if (!d || d.v !== 1) return false;
-    if (VMAP[d.voice]) S.voice = d.voice;
+    if (typeof d.duet === 'boolean') S.duet = d.duet;
+    if (Array.isArray(d.boards)) { if (VMAP[d.boards[0]]) S.boards[0] = d.boards[0]; if (VMAP[d.boards[1]]) S.boards[1] = d.boards[1]; }
+    else if (VMAP[d.voice]) { S.boards[0] = d.voice; S.duet = false; }      // saved before boards existed
     if (d.mode === 'rows' || d.mode === 'order') S.wordMode = d.mode;
     if (d.words) VOICES.forEach(function (v) { if (typeof d.words[v.id] === 'string') S.words[v.id] = d.words[v.id].slice(0, 300); });
     if (SMAP[d.scale]) S.scale = d.scale;
@@ -997,9 +1116,10 @@
       var p = [];
       for (var i = 0; i + 1 < st.p.length && p.length < 4000; i += 2) p.push([clamp(st.p[i] / 1000, 0, 1) || 0, clamp(st.p[i + 1] / 1000, 0, 1) || 0]);
       var w = syllables(st.w).slice(0, 8);
-      strokes.push({ v: st.v, w: w.length ? w : ['a'], p: p });
+      strokes.push({ v: st.v, w: w.length ? w : ['a'], p: p, b: st.b ? 1 : 0 });
     });
     S.strokes = strokes;
+    wordTarget = S.boards[0];
     return true;
   }
   var saveTimer = 0;
@@ -1039,18 +1159,18 @@
   function boot() {
     try { unpackState(JSON.parse(localStorage.getItem(STORE_KEY))); } catch (err) { /* nothing saved */ }
     ui.all();
-    new ResizeObserver(resize).observe(stage);
-    resize();
     var m = /[#&]s=([A-Za-z0-9_-]+)/.exec(location.hash);
     if (m) {
       decodeState(m[1]).then(function (d) {
         if (unpackState(d)) { undoStack.length = 0; redoStack.length = 0; ui.all(); toast('Song loaded. Press Play!'); }
       }).catch(function () { toast('This link is broken'); });
     }
+    // the labels are drawn with the web font, so draw them again when it has arrived
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { boards.forEach(drawBg); });
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(function () {});
   }
   boot();
 
   // Handles for automated tests.
-  window.__uta = { S: S, Sound: Sound, Player: Player, buildNotes: buildNotes, splitRuns: splitRuns, syllables: syllables, encodeState: encodeState, decodeState: decodeState, loadDemo: loadDemo };
+  window.__uta = { S: S, Sound: Sound, Player: Player, boards: boards, liveCount: function () { return live.size; }, buildNotes: buildNotes, splitRuns: splitRuns, syllables: syllables, encodeState: encodeState, decodeState: decodeState, loadDemo: loadDemo };
 })();
